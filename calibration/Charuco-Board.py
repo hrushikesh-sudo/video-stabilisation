@@ -37,6 +37,8 @@ def calibrate():
 
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
         size = gray.shape[::-1]
+        if size is not None:
+            print("\nImage size (width, height):", size)
 
         charuco_corners, charuco_ids, _, _ = detector.detectBoard(gray)
 
