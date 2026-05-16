@@ -1,0 +1,5 @@
+Video,CroppingRatio,DistortionValue,StabilityScore,AccumulatedOpticalFlow
+stab2.mp4,0.9977,0.0022,0.237,4.6348
+stabilized.mp4,0.9974,0.0028,0.2019,5.0503
+video.mp4,0.9974,0.0028,0.2158,5.0608
+video_l1.mp4,0.9976,0.0022,0.3572,4.7437

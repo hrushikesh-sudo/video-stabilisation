@@ -1,0 +1,5 @@
+Video,StabilityScore,SmoothnessScore,RMSAngularVelocity
+stab2.mp4,0.4586,0.0088,0.0419
+stabilized.mp4,0.8138,0.0067,0.0576
+video.mp4,0.8159,0.008,0.0586
+video_l1.mp4,0.7634,0.0022,0.0231

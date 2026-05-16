@@ -1,245 +1,177 @@
 import numpy as np
 import cv2
-from scipy.linalg import logm
 import pulp
-import time
+
 
 # =========================================================
-# 1. Rodrigues
+# Rodrigues  R = exp([theta]_x)
 # =========================================================
 def rodrigues(theta):
     angle = np.linalg.norm(theta)
-    if angle < 1e-8:
+    if angle < 1e-12:
         return np.eye(3)
-
     axis = theta / angle
-
-    T = np.array([
-        [0, -axis[2], axis[1]],
-        [axis[2], 0, -axis[0]],
-        [-axis[1], axis[0], 0]
-    ])
-
-    return np.eye(3) + np.sin(angle)*T + (1-np.cos(angle))*(T @ T)
+    T = np.array([[0, -axis[2], axis[1]],
+                  [axis[2], 0, -axis[0]],
+                  [-axis[1], axis[0], 0]])
+    return np.eye(3) + np.sin(angle) * T + (1 - np.cos(angle)) * (T @ T)
 
 
 # =========================================================
-# 2. Rotation from gyro displacement
+# LP for one chunk of frames.
+#
+# Variables: cumulative log-correction delta_n in (alpha, beta, gamma).
+# Objective (paper eq. 9, three axes decoupled via Lemma 1):
+#   w0|p_n| + w1|Δp + h_{n+1}| + w2|Δ²p + Δh_{n+1}| + w3|Δ³p + Δ²h_{n+1}|
+# where p_n is the *cumulative* correction and h_n is the per-frame increment.
+# Crop constraints linearize P_n ≈ I + K Δr K⁻¹ on the four crop-window corners.
 # =========================================================
-def compute_frame_rotations(gyro_data):
-    return [rodrigues(-theta) for theta in gyro_data]
-
-
-# =========================================================
-# 3. Log map
-# =========================================================
-def log_map_rotations(R_list):
-    r_vectors = []
-    for R in R_list:
-        r = np.real_if_close(logm(R), tol=1000).astype(float)
-        # r = [[0, -gamma, beta], [gamma, 0, -alpha], [-beta, alpha, 0]]
-        r_vectors.append([r[2, 1], r[0, 2], r[1, 0]])
-    return np.asarray(r_vectors)
-
-
-
-
-def solve_optimization(r_list, K, w, h,
-                  w0=1.0, w1=10.0, w2=50.0, w3=100.0,
-                  bound=0.2, margin=0.2):
-
-    r_list = np.asarray(r_list, dtype=float)
-    N = r_list.shape[0]
-
+def solve_chunk(r_chunk, K, W, H,
+                w0=0.01, w1=1.0, w2=10.0, w3=100.0,
+                margin=0.3,
+                bound=0.15):
+    """
+    r_chunk     : (N, 3) per-frame Euler increments.
+    bound       : hard cap on |delta_n| per axis (radians). Without this, the LP
+                  fully cancels cumulative motion (tripod mode) — and because the
+                  crop constraint is linearized around delta=0, a large delta
+                  passes the *linear* check while the actual non-linear warp
+                  rotates the frame visibly. Cap delta to keep the linearization
+                  valid (~0.15 rad ≈ 8.6°).
+    """
+    N = len(r_chunk)
     prob = pulp.LpProblem("SO3_Stabilization", pulp.LpMinimize)
 
-    # =========================================================
-    # VARIABLES
-    # =========================================================
     delta = pulp.LpVariable.dicts(
-        "delta",
-        (range(N), range(3)),
-        lowBound=-bound,
-        upBound=bound
+        "delta", (range(N), range(3)),
+        lowBound=-bound, upBound=bound,
     )
 
-    # Slack variables
-    t0 = pulp.LpVariable.dicts("t0", (range(N), range(3)), lowBound=0)
-    t1 = pulp.LpVariable.dicts("t1", (range(N-1), range(3)), lowBound=0)
-    t2 = pulp.LpVariable.dicts("t2", (range(N-2), range(3)), lowBound=0)
-    t3 = pulp.LpVariable.dicts("t3", (range(N-3), range(3)), lowBound=0)
+    t0 = pulp.LpVariable.dicts("t0", (range(N),     range(3)), lowBound=0)
+    t1 = pulp.LpVariable.dicts("t1", (range(N - 1), range(3)), lowBound=0)
+    t2 = pulp.LpVariable.dicts("t2", (range(N - 2), range(3)), lowBound=0)
+    t3 = pulp.LpVariable.dicts("t3", (range(N - 3), range(3)), lowBound=0)
 
-    # =========================================================
-    # OBJECTIVE (EXACT FROM PAPER)
-    # =========================================================
     prob += (
-        w0 * pulp.lpSum(t0[i][j] for i in range(N) for j in range(3)) +
-        w1 * pulp.lpSum(t1[i][j] for i in range(N-1) for j in range(3)) +
-        w2 * pulp.lpSum(t2[i][j] for i in range(N-2) for j in range(3)) +
-        w3 * pulp.lpSum(t3[i][j] for i in range(N-3) for j in range(3))
+        w0 * pulp.lpSum(t0[i][j] for i in range(N)     for j in range(3)) +
+        w1 * pulp.lpSum(t1[i][j] for i in range(N - 1) for j in range(3)) +
+        w2 * pulp.lpSum(t2[i][j] for i in range(N - 2) for j in range(3)) +
+        w3 * pulp.lpSum(t3[i][j] for i in range(N - 3) for j in range(3))
     )
 
-    # =========================================================
-    # TERM 0: |delta_n|
-    # =========================================================
-    for i in range(N):
+    # Term 0: |delta_n|
+    for n in range(N):
         for j in range(3):
-            prob += delta[i][j] <= t0[i][j]
-            prob += -delta[i][j] <= t0[i][j]
+            prob += delta[n][j] <= t0[n][j]
+            prob += -delta[n][j] <= t0[n][j]
 
-    # =========================================================
-    # TERM 1
-    # |delta_{n+1} + r_{n+1} - delta_n|
-    # =========================================================
-    for i in range(N-1):
+    # Term 1: |delta_{n+1} - delta_n + r_{n+1}|
+    for n in range(N - 1):
         for j in range(3):
-            expr = delta[i+1][j] + r_list[i+1, j] - delta[i][j]
-            prob += expr <= t1[i][j]
-            prob += -expr <= t1[i][j]
+            e = delta[n + 1][j] - delta[n][j] + r_chunk[n + 1, j]
+            prob += e <= t1[n][j]
+            prob += -e <= t1[n][j]
 
-    # =========================================================
-    # TERM 2
-    # =========================================================
-    for i in range(N-2):
+    # Term 2: |delta_{n+2} - 2 delta_{n+1} + delta_n + (r_{n+2} - r_{n+1})|
+    for n in range(N - 2):
         for j in range(3):
-            expr = (
-                delta[i+2][j] + r_list[i+2, j]
-                - 2*delta[i+1][j] - r_list[i+1, j]
-                + delta[i][j]
-            )
-            prob += expr <= t2[i][j]
-            prob += -expr <= t2[i][j]
+            e = (delta[n + 2][j] - 2 * delta[n + 1][j] + delta[n][j]
+                 + r_chunk[n + 2, j] - r_chunk[n + 1, j])
+            prob += e <= t2[n][j]
+            prob += -e <= t2[n][j]
 
-    # =========================================================
-    # TERM 3
-    # =========================================================
-    for i in range(N-3):
+    # Term 3: |Δ³δ + Δ²r| with r coefs (1, -2, 1, 0) — telescoped from cumulative h.
+    for n in range(N - 3):
         for j in range(3):
-            expr = (
-                delta[i+3][j] + r_list[i+3, j]
-                - 3*delta[i+2][j] - 2* r_list[i+2, j]
-                + 3*delta[i+1][j] + r_list[i+1, j]
-                - delta[i][j]
-            )
-            prob += expr <= t3[i][j]
-            prob += -expr <= t3[i][j]
+            e = (delta[n + 3][j] - 3 * delta[n + 2][j] + 3 * delta[n + 1][j] - delta[n][j]
+                 + r_chunk[n + 3, j] - 2 * r_chunk[n + 2, j] + r_chunk[n + 1, j])
+            prob += e <= t3[n][j]
+            prob += -e <= t3[n][j]
 
+    # Crop constraints: keep all 4 corners of a centered margin-sized crop window
+    # inside the original image after applying the linearized correction.
+    f  = float(K[0, 0])
+    ox = float(K[0, 2])
+    oy = float(K[1, 2])
 
+    cw, ch = W * margin, H * margin
+    corners = [
+        ((W - cw) / 2, (H - ch) / 2),
+        ((W + cw) / 2, (H - ch) / 2),
+        ((W + cw) / 2, (H + ch) / 2),
+        ((W - cw) / 2, (H + ch) / 2),
+    ]
 
-    
-    
+    for n in range(N):
+        for ax, ay in corners:
+            sx, sy = ax - ox, ay - oy
+            # Linearized small-angle warp deltas in image coords.
+            dx_expr = (delta[n][0] * (2*ax * sy / f + W*sx/2/f)
+                       + delta[n][1] * (f - 2*ax * sx / f - W*sx/2/f)
+                       + delta[n][2] * (-sy))
+            prob += dx_expr >= 0
 
-    # =========================================================
-    # SOLVE
-    # =========================================================
+            dx_expr = (delta[n][0] * (2*ax * sy / f - W*sx/2/f)
+                       + delta[n][1] * (f - 2*ax * sx / f + W*sx/2/f)
+                       + delta[n][2] * (-sy))
+            prob += dx_expr <= 0
+
+            dy_expr = (delta[n][0] * (-f + 2*ay * sy / f - H*sy/2/f)
+                       + delta[n][1] * (- 2*ay * sy / f+ H*sx/2/f)
+                       + delta[n][2] * (sx))
+            prob += dy_expr >= 0
+
+            dy_expr = (delta[n][0] * (-f + 2*ay * sy / f + H*sy/2/f)
+                       + delta[n][1] * (- 2*ay * sy / f- H*sx/2/f)
+                       + delta[n][2] * (sx))
+            prob += dy_expr <= 0
+
     status = prob.solve(pulp.PULP_CBC_CMD(msg=0))
-    print("Solver status   :", pulp.LpStatus[status])
+    if pulp.LpStatus[status] != "Optimal":
+        raise RuntimeError(f"LP did not solve to optimality: {pulp.LpStatus[status]}")
 
-
-    # =========================================================
-    # EXTRACT
-    # =========================================================
     delta_np = np.zeros((N, 3))
-    for i in range(N):
+    for n in range(N):
         for j in range(3):
-            val = pulp.value(delta[i][j])
-            delta_np[i, j] = 0 if val is None else float(val)
-
-    # ============================================
-    # Diagnostics (as per your request)
-    # ============================================
-
-    thetas = r_list
-    dalpha = delta_np[:, 0]
-    dbeta  = delta_np[:, 1]
-    dgamma = delta_np[:, 2]
-
-
-
-    print("\n========= DIAGNOSTICS =========")
-    print("Mean |raw|      :", np.mean(np.abs(thetas), axis=0))
-    print("Mean |delta|    :", np.mean(np.abs(np.c_[dalpha, dbeta, dgamma]), axis=0))
-    print("Max |delta|:", np.max(np.abs(delta_np)))
-    print("================================\n")
-
+            v = pulp.value(delta[n][j])
+            delta_np[n, j] = 0.0 if v is None else float(v)
     return delta_np
 
 
 # =========================================================
-# 5. Homographies
+# Compose correction homographies P_n = K · Rodrigues(delta_n) · K⁻¹.
+# P_n is the *stabilized → original* mapping per paper eq. (20),
+# so it must be passed to cv2.warpPerspective with WARP_INVERSE_MAP.
 # =========================================================
 def compute_homographies(delta, K):
     K_inv = np.linalg.inv(K)
     return [K @ rodrigues(d) @ K_inv for d in delta]
 
 
-import cv2
-import numpy as np
-
-def warp_frames(frames, H_list):
+def warp_frames(frames, P_list):
     h, w = frames[0].shape[:2]
+    flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
+    out = []
+    for i, frame in enumerate(frames):
+        if i < len(P_list):
+            out.append(cv2.warpPerspective(frame, P_list[i], (w, h), flags=flags))
+        else:
+            out.append(frame)
+    return out
 
-    corners = np.array([
-        [0, 0],
-        [w, 0],
-        [w, h],
-        [0, h]
-    ], dtype=np.float32).reshape(-1,1,2)
 
-    warped_corners_all = []
-
-    # --- compute warped corners using inverse H ---
-    for H in H_list:
-        H_inv = np.linalg.inv(H)
-        warped = cv2.perspectiveTransform(corners, H_inv)
-        warped_corners_all.append(warped.reshape(-1,2))
-
-    warped_corners_all = np.array(warped_corners_all)
-
-    # --- intersection box (NOT union) ---
-    xmin = np.max(warped_corners_all[:,:,0].min(axis=1))
-    xmax = np.min(warped_corners_all[:,:,0].max(axis=1))
-    ymin = np.max(warped_corners_all[:,:,1].min(axis=1))
-    ymax = np.min(warped_corners_all[:,:,1].max(axis=1))
-
-    xmin, xmax = int(np.ceil(xmin)), int(np.floor(xmax))
-    ymin, ymax = int(np.ceil(ymin)), int(np.floor(ymax))
-
-    crop_w = xmax - xmin
-    crop_h = ymax - ymin
-
-    warped_frames = []
-
-    for i in range(len(frames)):
-        H_inv = np.linalg.inv(H_list[i])
-
-        warped = cv2.warpPerspective(
-            frames[i],
-            H_inv,
-            (w, h),
-            flags=cv2.INTER_LINEAR
-        )
-
-        # crop to valid region
-        cropped = warped[ymin:ymax, xmin:xmax]
-
-        warped_frames.append(cropped)
-
-    return warped_frames
 # =========================================================
 # IO
 # =========================================================
 def read_video(path):
     cap = cv2.VideoCapture(path)
-    frames = []
     fps = cap.get(cv2.CAP_PROP_FPS)
-
+    frames = []
     while True:
         ret, f = cap.read()
         if not ret:
             break
         frames.append(f)
-
     cap.release()
     return frames, fps
 
@@ -254,50 +186,52 @@ def write_video(frames, path, fps):
 
 def read_gyro(path):
     data = np.loadtxt(path, delimiter=',', skiprows=1)
-    return data[:, 4:]
+    return data[:, 1:]  # drop timestamp column
 
 
 # =========================================================
 # MAIN
 # =========================================================
-video_path = r"D:\BTP\4\output.mp4"
-gyro_path = r"D:\BTP\4\output.csv"
-output_path = "stabilized.mp4"
+if __name__ == "__main__":
+    # Camera intrinsic for the 1920x1080 capture pipeline.
+    K = np.array([
+        [1370,    0, 960],
+        [   0, 1370, 540],
+        [   0,    0,   1]
+    ], dtype=np.float32)
 
-frames, fps = read_video(video_path)
-gyro_data = read_gyro(gyro_path)
+    for i in range(1, 2):
+        try:
+            video_path  = rf"D:\BTP\data\{i}\video.mp4"
+            gyro_path   = rf"D:\BTP\data\{i}\gyro.csv"
+            output_path = rf"D:\BTP\data\{i}\stabilized.mp4"
 
-K = np.array([
-    [1234.1270, 0, 795],
-    [0, 1231.488, 621],
-    [0, 0, 1]
-])
+            frames, fps = read_video(video_path)
+            gyro_data   = read_gyro(gyro_path)  # per-frame Euler increments (radians)
 
-h, w = frames[0].shape[:2]
-print(h, w)
-N = min(len(frames), len(gyro_data))
+            H, W = frames[0].shape[:2]
+            print(f"Video {W}x{H} @ {fps:.2f} fps, {len(frames)} frames, gyro rows: {len(gyro_data)}")
 
-N = int(N/2)
+            N = min(len(frames), len(gyro_data))
+            frames = frames[:N]
 
-frames = frames[:N]
-gyro_data = gyro_data[:N]
+            # Per-frame Euler vector from preprocessing IS log(R_n) up to sign — skip
+            # the redundant Rodriguez → logm roundtrip the original code did.
+            r_list = gyro_data[:N].astype(float)
 
-print("Computing rotations...")
-R_list = compute_frame_rotations(gyro_data)
+            print("Solving LP...")
+            delta = solve_chunk(r_list, K, W, H)
+            print(f"  mean |delta|: {np.mean(np.abs(delta), axis=0)}")
+            print(f"  max  |delta|: {np.max(np.abs(delta), axis=0)}")
 
-print("Log mapping...")
-r_list = log_map_rotations(R_list)
+            print("Composing correction homographies...")
+            P_list = compute_homographies(delta, K)
 
-print("Optimizing (PuLP)...")
-delta = solve_optimization(r_list, K, w, h)
+            print("Warping...")
+            stabilized = warp_frames(frames, P_list)
 
-print("Homographies...")
-H_list = compute_homographies(delta, K)
-
-print("Warping...")
-stabilized = warp_frames(frames, H_list)
-
-print("Saving...")
-write_video(stabilized, output_path, fps)
-
-print("Done!")
+            print(f"Saving -> {output_path}")
+            write_video(stabilized, output_path, fps)
+            print(i, "Done.")
+        except Exception as e:
+            print(i, "Not Done:", repr(e))

@@ -4,8 +4,8 @@ import csv
 
 # ── Configuration ──────────────────────────────────────────────────────────────
 
-VIDEO_PATH  = r"D:\BTP\4\Camera\video.mp4"  # Path to video file, or 0 for webcam
-OUTPUT_CSV  = "homo-4.csv"  # Output CSV 
+VIDEO_PATH  = r"D:\BTP\55\video.mp4"  # Path to video file, or 0 for webcam
+OUTPUT_CSV  = r"D:\BTP\55\homo.csv"  # Output CSV 
 
 # ── Shared utilities ───────────────────────────────────────────────────────────
 

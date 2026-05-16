@@ -1,7 +1,7 @@
 import cv2
 
-cap1 = cv2.VideoCapture(r"D:\BTP\src\stabilized.mp4")
-cap2 = cv2.VideoCapture(r"D:\BTP\4\video.mp4")
+cap1 = cv2.VideoCapture(r"D:\BTP\6\video.mp4")
+cap2 = cv2.VideoCapture(r"D:\BTP\6\video stab.mp4")
 
 while True:
     ret1, frame1 = cap1.read()

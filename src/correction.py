@@ -1,32 +1,37 @@
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-from scipy.signal import savgol_filter, medfilt
+from scipy.signal import medfilt
 
 # ==========================================================
 # HYPERPARAMETERS
 # ==========================================================
 
-VIDEO_NUMBER = 4
-GYRO_FILE = r"D:\BTP\4\Gyroscope.csv"
-FRAME_TIME_FILE = r"D:\BTP\4\frame_timestamps.csv"
-HOMOGRAPHY_FILE = r"D:\BTP\4\homo-4.csv"
+VIDEO_NUMBER = 55
+GYRO_FILE = rf"D:\BTP\{VIDEO_NUMBER}\Gyroscope.csv"
+FRAME_TIME_FILE = rf"D:\BTP\{VIDEO_NUMBER}\frame_timestamps.csv"
+HOMOGRAPHY_FILE = rf"D:\BTP\{VIDEO_NUMBER}\homo.csv"
 OUTPUT_ROTATION_FILE = rf"D:\BTP\{VIDEO_NUMBER}\output.csv"
 
-# Keep offsets (as you said)
-TIME_OFFSET_X = 0.37
-TIME_OFFSET_Y = 0.36
-TIME_OFFSET_Z = 0.36
+TIME_OFFSET_X = 0.3
+TIME_OFFSET_Y = 0.3
+TIME_OFFSET_Z = 0.3
 
 MAX_FRAMES = 10000
 
-SG_WINDOW = 15
-SG_POLY = 5
-
 MEDIAN_KERNEL = 3
+LPF_WINDOW = 9   # <<< LOW PASS strength (increase = smoother)
 
 GRID_ALPHA = 0.6
 GRID_STYLE = "--"
+
+# ==========================================================
+# SIMPLE LOW PASS FILTER (MOVING AVERAGE)
+# ==========================================================
+
+def low_pass_filter(signal, window):
+    kernel = np.ones(window) / window
+    return np.convolve(signal, kernel, mode='same')
 
 # ==========================================================
 # LOAD GYRO DATA
@@ -50,21 +55,6 @@ frame_times = pd.read_csv(
 )[0].values.astype(float)
 
 # ==========================================================
-# ESTIMATE GYRO RATE
-# ==========================================================
-
-gyro_rate = 1 / np.mean(np.diff(gyro_time))
-print("Estimated gyro rate:", gyro_rate)
-
-# ==========================================================
-# FILTERING (ONLY ONE — Savitzky-Golay)
-# ==========================================================
-
-wx = savgol_filter(wx, SG_WINDOW, SG_POLY)
-wy = savgol_filter(wy, SG_WINDOW, SG_POLY)
-wz = savgol_filter(wz, SG_WINDOW, SG_POLY)
-
-# ==========================================================
 # INTERPOLATE GYRO WITH OFFSETS
 # ==========================================================
 
@@ -77,7 +67,7 @@ wy_frame = np.interp(frame_times_y, gyro_time, wy)
 wz_frame = np.interp(frame_times_z, gyro_time, wz)
 
 # ==========================================================
-# TRAPEZOIDAL INTEGRATION
+# INTEGRATION (TRAPEZOIDAL)
 # ==========================================================
 
 dt_x = np.diff(frame_times_x)
@@ -88,8 +78,7 @@ dx = 0.5 * (wx_frame[:-1] + wx_frame[1:]) * dt_x
 dy = 0.5 * (wy_frame[:-1] + wy_frame[1:]) * dt_y
 dz = 0.5 * (wz_frame[:-1] + wz_frame[1:]) * dt_z
 
-# Keep your sign correction
-dx = -dx
+dx = -dx  # sign fix
 
 # ==========================================================
 # LOAD HOMOGRAPHY DATA
@@ -97,12 +86,26 @@ dx = -dx
 
 ref_df = pd.read_csv(HOMOGRAPHY_FILE)
 
-ref_dx = medfilt(ref_df["x"].values, MEDIAN_KERNEL)
-ref_dy = medfilt(ref_df["y"].values, MEDIAN_KERNEL)
-ref_dz = medfilt(ref_df["z"].values, MEDIAN_KERNEL)
+ref_dx = ref_df["x"].values
+ref_dy = ref_df["y"].values
+ref_dz = ref_df["z"].values
 
 # ==========================================================
-# LIMIT FRAME COUNT
+# SMOOTH HOMOGRAPHY (MEDIAN + LOW PASS)
+# ==========================================================
+
+# remove spikes
+ref_dx = medfilt(ref_dx, MEDIAN_KERNEL)
+ref_dy = medfilt(ref_dy, MEDIAN_KERNEL)
+ref_dz = medfilt(ref_dz, MEDIAN_KERNEL)
+
+# low-pass smoothing
+ref_dx = low_pass_filter(ref_dx, LPF_WINDOW)
+ref_dy = low_pass_filter(ref_dy, LPF_WINDOW)
+ref_dz = low_pass_filter(ref_dz, LPF_WINDOW)
+
+# ==========================================================
+# LIMIT SIZE
 # ==========================================================
 
 N = min(MAX_FRAMES, len(dx), len(ref_dx))
@@ -118,21 +121,7 @@ ref_dz = ref_dz[:N]
 frames = np.arange(N)
 
 # ==========================================================
-# SANITY CHECK (IMPORTANT)
-# ==========================================================
-
-print("Max rotation per frame (rad):")
-print("X:", np.max(np.abs(dx)))
-print("Y:", np.max(np.abs(dy)))
-print("Z:", np.max(np.abs(dz)))
-
-print("Mean rotation:")
-print("X:", np.mean(dx))
-print("Y:", np.mean(dy))
-print("Z:", np.mean(dz))
-
-# ==========================================================
-# SAVE ROTATIONS BETWEEN FRAMES
+# SAVE ROTATIONS
 # ==========================================================
 
 rotation_df = pd.DataFrame({
@@ -146,10 +135,9 @@ rotation_df = pd.DataFrame({
 })
 
 rotation_df.to_csv(OUTPUT_ROTATION_FILE, index=False)
-print(f"Saved frame-to-frame rotations to {OUTPUT_ROTATION_FILE}")
 
 # ==========================================================
-# CORRELATIONS
+# CORRELATION
 # ==========================================================
 
 corr_x = np.corrcoef(dx, ref_dx)[0, 1]
@@ -165,57 +153,28 @@ print(f"Correlation Z: {corr_z:.3f}")
 # ==========================================================
 
 fig, axes = plt.subplots(3, 1, figsize=(10, 10))
-
 fig.suptitle(f"Video {VIDEO_NUMBER}", fontsize=16)
 
-# -------- X --------
+# X
 axes[0].plot(frames, dx, label="Gyro X")
-axes[0].plot(frames, ref_dx, label="Homography X")
-
-axes[0].set_title("Angular Displacement X")
-axes[0].set_ylabel("Amplitude")
+axes[0].plot(frames, ref_dx, label="Homo X (Smoothed)")
+axes[0].set_title("Angular X")
 axes[0].grid(True, linestyle=GRID_STYLE, alpha=GRID_ALPHA)
 axes[0].legend()
 
-axes[0].text(
-    0.02, 0.9,
-    f"Correlation: {corr_x:.3f}",
-    transform=axes[0].transAxes,
-    bbox=dict(facecolor="white", alpha=0.85)
-)
-
-# -------- Y --------
+# Y
 axes[1].plot(frames, dy, label="Gyro Y")
-axes[1].plot(frames, ref_dy, label="Homography Y")
-
-axes[1].set_title("Angular Displacement Y")
-axes[1].set_ylabel("Amplitude")
+axes[1].plot(frames, ref_dy, label="Homo Y (Smoothed)")
+axes[1].set_title("Angular Y")
 axes[1].grid(True, linestyle=GRID_STYLE, alpha=GRID_ALPHA)
 axes[1].legend()
 
-axes[1].text(
-    0.02, 0.9,
-    f"Correlation: {corr_y:.3f}",
-    transform=axes[1].transAxes,
-    bbox=dict(facecolor="white", alpha=0.85)
-)
-
-# -------- Z --------
+# Z
 axes[2].plot(frames, dz, label="Gyro Z")
-axes[2].plot(frames, ref_dz, label="Homography Z")
-
-axes[2].set_title("Angular Displacement Z")
-axes[2].set_ylabel("Amplitude")
-axes[2].set_xlabel("Frame")
+axes[2].plot(frames, ref_dz, label="Homo Z (Smoothed)")
+axes[2].set_title("Angular Z")
 axes[2].grid(True, linestyle=GRID_STYLE, alpha=GRID_ALPHA)
 axes[2].legend()
 
-axes[2].text(
-    0.02, 0.9,
-    f"Correlation: {corr_z:.3f}",
-    transform=axes[2].transAxes,
-    bbox=dict(facecolor="white", alpha=0.85)
-)
-
-plt.tight_layout(rect=[0, 0, 1, 0.95])
+plt.tight_layout()
 plt.show()

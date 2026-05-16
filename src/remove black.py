@@ -1,34 +1,47 @@
-import cv2
-import numpy as np
+import pandas as pd
 
-cap = cv2.VideoCapture(r"D:\BTP\src\stabilized.mp4")
+# ============================================================
+# LOAD CSV
+# ============================================================
 
-fps = int(cap.get(cv2.CAP_PROP_FPS))
-w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+csv_path = r"D:\BTP\sota\video_metrics.csv"   # change path
 
-out = cv2.VideoWriter("inpainted.mp4",
-                      cv2.VideoWriter_fourcc(*'mp4v'),
-                      fps, (w, h))
+df = pd.read_csv(csv_path)
 
-while True:
-    ret, frame = cap.read()
-    if not ret:
-        break
+# ============================================================
+# COMPUTE VIDEO-WISE AVERAGES
+# ============================================================
 
-    # Create mask for black pixels
-    # (tune threshold if needed)
-    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-    mask = (gray < 10).astype(np.uint8) * 255
+video_avg = (
+    df.groupby("Video")[[
+        "CroppingRatio",
+        "DistortionValue",
+        "StabilityScore",
+        "AccumulatedOpticalFlow"
+    ]]
+    .mean()
+    .reset_index()
+)
 
-    # Clean mask (remove noise)
-    kernel = np.ones((5,5), np.uint8)
-    mask = cv2.dilate(mask, kernel, iterations=2)
+# ============================================================
+# ROUND TO 4 DECIMAL PLACES
+# ============================================================
 
-    # Inpaint
-    inpainted = cv2.inpaint(frame, mask, 3, cv2.INPAINT_TELEA)
+video_avg = video_avg.round(4)
 
-    out.write(inpainted)
+# ============================================================
+# PRINT RESULTS
+# ============================================================
 
-cap.release()
-out.release()
+print("\n=== Video-wise Average Metrics ===\n")
+print(video_avg)
+
+# ============================================================
+# SAVE TO CSV
+# ============================================================
+
+output_path = r"D:\BTP\video_wise_average_metrics_sota.csv"
+
+video_avg.to_csv(output_path, index=False)
+
+print(f"\nSaved averages to:\n{output_path}")

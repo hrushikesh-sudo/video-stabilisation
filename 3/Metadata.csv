@@ -1,2 +1,0 @@
-version,device name,recording epoch time,recording time,recording timezone,platform,appVersion,device id,sensors,sampleRateMs,standardisation,platform version
-3,CPH2717,1771905186099,2026-02-24_03-53-06,Asia/Kolkata,android,1.53.0,c960865f-8a8d-4b0f-b981-0156983397c2,Accelerometer|Gyroscope|Orientation|Camera|Annotation|TotalAcceleration|GyroscopeUncalibrated|AccelerometerUncalibrated,10|10|10|10000||10|10|10,false,36
