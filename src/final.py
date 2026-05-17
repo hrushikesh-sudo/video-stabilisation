@@ -134,7 +134,7 @@ def solve_chunk(r_chunk, K, W, H,
     for n in range(N):
         for j in range(3):
             v = pulp.value(delta[n][j])
-            delta_np[n, j] = 0.0 if v is None else float(v)
+            delta_np[n, j] = 0.0 if v is None else float(v)*1e6
     return delta_np
 
 
@@ -148,17 +148,40 @@ def compute_homographies(delta, K):
     return [K @ rodrigues(d) @ K_inv for d in delta]
 
 
-def warp_frames(frames, P_list):
+def warp_frames(frames, P_list, zoom=1.05):
     h, w = frames[0].shape[:2]
     flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
     out = []
-    for i, frame in enumerate(frames):
-        if i < len(P_list):
-            out.append(cv2.warpPerspective(frame, P_list[i], (w, h), flags=flags))
-        else:
-            out.append(frame)
-    return out
 
+    for i, frame in enumerate(frames):
+
+        if i < len(P_list):
+            warped = cv2.warpPerspective(
+                frame,
+                P_list[i],
+                (w, h),
+                flags=flags
+            )
+        else:
+            warped = frame
+
+        # =====================================================
+        # compulsory zoom
+        # =====================================================
+        new_w = int(w * zoom)
+        new_h = int(h * zoom)
+
+        zoomed = cv2.resize(warped, (new_w, new_h))
+
+        # center crop back to original size
+        x1 = (new_w - w) // 2
+        y1 = (new_h - h) // 2
+
+        cropped = zoomed[y1:y1+h, x1:x1+w]
+
+        out.append(cropped)
+
+    return out
 
 # =========================================================
 # IO
@@ -200,11 +223,11 @@ if __name__ == "__main__":
         [   0,    0,   1]
     ], dtype=np.float32)
 
-    for i in range(1, 2):
+    for i in range(14, 15):
         try:
             video_path  = rf"D:\BTP\data\{i}\video.mp4"
             gyro_path   = rf"D:\BTP\data\{i}\gyro.csv"
-            output_path = rf"D:\BTP\data\{i}\stabilized.mp4"
+            output_path = rf"D:\BTP\data\{i}\stab2.mp4"
 
             frames, fps = read_video(video_path)
             gyro_data   = read_gyro(gyro_path)  # per-frame Euler increments (radians)
